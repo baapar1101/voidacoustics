@@ -105,7 +105,7 @@ function rewrite(html) {
     .replace(/(\/void-mobile\.css)(?:\?v=[^\s"'`)]*)?/gi, '$1?v=20261121-1')
     .replace(/(\/void-mobile\.js)(?:\?v=[^\s"'`)]*)?/gi, '$1?v=20261121-1');
   if (/<html\b/i.test(out) && !out.includes('/void-consultation.js')) {
-    out = out.replace(/<\/head>/i, '<link rel="stylesheet" href="/void-consultation.css?v=20261202-1">\n<script defer src="/void-consultation.js?v=20261202-1"></script>\n</head>');
+    out = out.replace(/<\/head>/i, '<link rel="stylesheet" href="/void-consultation.css?v=20261202-2">\n<script defer src="/void-consultation.js?v=20261202-2"></script>\n</head>');
   }
   return out;
 }
