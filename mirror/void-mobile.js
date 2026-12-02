@@ -104,6 +104,21 @@
   };
 
   const init = () => {
+    const deferredVideos = [...document.querySelectorAll('video[data-void-deferred-video]')];
+    const activateVideo = (video) => {
+      if (video.dataset.voidVideoReady) return;
+      video.dataset.voidVideoReady = 'true';
+      video.querySelectorAll('source[data-void-video-src]').forEach(source => { source.src = source.dataset.voidVideoSrc; });
+      video.load();
+      if (matchMedia('(prefers-reduced-motion: reduce)').matches) video.controls = true;
+      else video.play().catch(() => { video.controls = true; });
+    };
+    if ('IntersectionObserver' in window) {
+      const observer = new IntersectionObserver(entries => {
+        entries.filter(entry => entry.isIntersecting).forEach(entry => { activateVideo(entry.target); observer.unobserve(entry.target); });
+      }, { rootMargin: '200px' });
+      deferredVideos.forEach(video => observer.observe(video));
+    } else deferredVideos.forEach(activateVideo);
     enhanceLanguageSwitcher();
     if (document.querySelector('.void-mobile-dock')) return;
 

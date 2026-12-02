@@ -104,8 +104,14 @@ function rewrite(html) {
   // Keep custom UI assets cache-safe without rewriting every mirrored page
   // whenever the shared controls change.
   out = out
-    .replace(/(\/void-mobile\.css)(?:\?v=[^\s"'`)]*)?/gi, '$1?v=20261121-1')
-    .replace(/(\/void-mobile\.js)(?:\?v=[^\s"'`)]*)?/gi, '$1?v=20261121-1');
+    .replace(/(\/void-mobile\.css)(?:\?v=[^\s"'`)]*)?/gi, '$1?v=20261202-seo1')
+    .replace(/(\/void-mobile\.js)(?:\?v=[^\s"'`)]*)?/gi, '$1?v=20261202-seo1');
+  out = out.replace(/<video\b([^>]*)>([\s\S]*?)<\/video>/gi, (full, attributes, content) => {
+    if (!content.includes('/Homepage-Video-COMP.mp4')) return full;
+    const deferred = content.replace(/\bsrc=(['"])([^'"]*\/Homepage-Video-COMP\.mp4)\1/gi, 'data-void-video-src=$1$2$1');
+    const clean = attributes.replace(/\bautoplay(?:=(?:"[^"]*"|'[^']*'))?/gi, '').replace(/\bpreload=(?:"[^"]*"|'[^']*')/gi, '');
+    return `<video${clean} preload="none" data-void-deferred-video>${deferred}</video>`;
+  });
   if (/<html\b/i.test(out) && !out.includes('/void-consultation.js')) {
     out = out.replace(/<\/head>/i, '<link rel="stylesheet" href="/void-consultation.css?v=20261202-4">\n<script defer src="/void-consultation.js?v=20261202-4"></script>\n</head>');
   }
