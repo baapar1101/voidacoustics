@@ -1,0 +1,108 @@
+import http from 'node:http';
+import { mkdir, readFile, appendFile } from 'node:fs/promises';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+const projects = { residential: 'مسکونی', office: 'اداری', commercial: 'تجاری و فروشگاهی', leisure: 'تفریحی و فرهنگی', hospitality: 'هتل و رستوران', purchase: 'خرید تجهیزات', other: 'سایر', '': 'مشخص نشده' };
+export function normalizeMobile(value) {
+  return String(value || '').replace(/[۰-۹]/g, d => '۰۱۲۳۴۵۶۷۸۹'.indexOf(d)).replace(/[٠-٩]/g, d => '٠١٢٣٤٥٦٧٨٩'.indexOf(d)).replace(/[\s()-]/g, '').replace(/^(?:\+98|0098|98)(9\d{9})$/, '0$1');
+}
+export function validateLead(body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return null;
+  const { name, mobile, project = '', requestId, website = '' } = body;
+  if (typeof name !== 'string' || typeof mobile !== 'string' || typeof project !== 'string' || typeof website !== 'string') return null;
+  const cleanName = name.normalize('NFKC').replace(/\s+/g, ' ').trim();
+  const cleanMobile = normalizeMobile(mobile);
+  if (cleanName.length < 2 || cleanName.length > 80 || /[<>\p{Cc}\p{Cf}]/u.test(cleanName.replace(/\u200c/g, '')) || !/^09\d{9}$/.test(cleanMobile)) return null;
+  if (!Object.hasOwn(projects, project) || website !== '' || !/^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/i.test(requestId || '')) return null;
+  return { name: cleanName, mobile: cleanMobile, project, requestId };
+}
+
+// The provider's GET interface is called only from this server. Never log its URL.
+export async function sendSms(lead, config, fetchImpl = fetch) {
+  const url = new URL('https://www.rastinsms.com/APISend.aspx');
+  url.search = new URLSearchParams({ Username: config.username, Password: config.password, From: config.from, To: config.to,
+    Text: `درخواست مشاوره وید\nنام: ${lead.name}\nموبایل: ${lead.mobile}\nموضوع: ${projects[lead.project]}\nکد: ${lead.requestId.slice(0, 8)}` }).toString();
+  const response = await fetchImpl(url, { signal: AbortSignal.timeout(15000), redirect: 'error' });
+  const raw = (await response.text()).trim();
+  // Reject HTML error pages and provider error codes; HTTP 200 alone is insufficient.
+  const code = raw.replace(/^<string(?:\s[^>]*)?>\s*([\d-]+)\s*<\/string>$/i, '$1').trim();
+  if (!response.ok || code !== '1') throw new Error('sms_not_confirmed');
+  return code;
+}
+
+export async function createApp({ config, stateDir, fetchImpl = fetch, now = Date.now }) {
+  if (![config.username, config.password, config.from, config.to].every(Boolean)) throw new Error('SMS configuration is incomplete');
+  await mkdir(stateDir, { recursive: true, mode: 0o700 });
+  const journal = path.join(stateDir, 'requests.jsonl');
+  const records = new Map();
+  try {
+    for (const line of (await readFile(journal, 'utf8')).split('\n').filter(Boolean)) {
+      try { const record = JSON.parse(line); if (record.at > now() - 86400000) records.set(record.requestId, record); } catch { /* ignore incomplete trailing line */ }
+    }
+  } catch (error) { if (error.code !== 'ENOENT') throw error; }
+  const ipAttempts = new Map();
+  let busy = false;
+  const save = async record => {
+    await appendFile(journal, JSON.stringify(record) + '\n', { mode: 0o600 });
+    records.set(record.requestId, record);
+  };
+  const reply = (res, status, body) => {
+    res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
+    res.end(JSON.stringify(body));
+  };
+  return http.createServer(async (req, res) => {
+    if (req.url === '/health' && req.method === 'GET') return reply(res, 200, { ok: true });
+    if (req.url !== '/api/consultation') return reply(res, 404, { ok: false });
+    if (req.method !== 'POST') return reply(res, 405, { ok: false });
+    if (!['https://voidacoustics.ir', 'https://www.voidacoustics.ir'].includes(req.headers.origin)) return reply(res, 403, { ok: false });
+    if (!(req.headers['content-type'] || '').startsWith('application/json')) return reply(res, 415, { ok: false });
+    const ip = req.headers['x-real-ip'] || req.socket.remoteAddress;
+    const timestamp = now();
+    for (const [key, value] of ipAttempts) if (value.until < timestamp) ipAttempts.delete(key);
+    const attempts = ipAttempts.get(ip) || { count: 0, until: timestamp + 3600000 };
+    attempts.count++;
+    ipAttempts.set(ip, attempts);
+    if (attempts.count > 12) return reply(res, 429, { ok: false });
+    let input = '';
+    try {
+      for await (const chunk of req) {
+        input += chunk.toString();
+        if (Buffer.byteLength(input) > 4096) { reply(res, 413, { ok: false }); return; }
+      }
+      let body;
+      try { body = JSON.parse(input); } catch { return reply(res, 400, { ok: false }); }
+      const lead = validateLead(body);
+      if (!lead) return reply(res, 400, { ok: false });
+      const previous = records.get(lead.requestId);
+      if (previous) {
+        const matches = previous.mobile === lead.mobile && previous.name === lead.name && previous.project === lead.project;
+        return reply(res, matches && previous.status === 'sent' ? 200 : 409, { ok: matches && previous.status === 'sent' });
+      }
+      for (const [key, record] of records) if (record.at < timestamp - 86400000) records.delete(key);
+      if (records.size >= 40 || [...records.values()].some(record => record.mobile === lead.mobile && record.at > timestamp - 600000)) return reply(res, 429, { ok: false });
+      if (busy) return reply(res, 503, { ok: false });
+      busy = true;
+      try {
+        // Persist before calling the provider: a timeout must not cause duplicate SMS on retry.
+        await save({ ...lead, at: timestamp, status: 'pending' });
+        const providerCode = await sendSms(lead, config, fetchImpl);
+        await save({ ...lead, at: timestamp, status: 'sent', providerCode });
+        reply(res, 200, { ok: true });
+      } catch {
+        // Preserve the request for owner recovery; do not claim an SMS was sent.
+        await save({ ...lead, at: timestamp, status: 'unconfirmed' });
+        reply(res, 502, { ok: false });
+        console.error('Consultation SMS was not confirmed; request retained:', lead.requestId);
+      } finally { busy = false; }
+    } catch {
+      if (!res.headersSent) reply(res, 500, { ok: false });
+    }
+  });
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const server = await createApp({ config: { username: process.env.SMS_USERNAME, password: process.env.SMS_PASSWORD, from: process.env.SMS_FROM, to: process.env.SMS_TO }, stateDir: process.env.STATE_DIRECTORY || '/var/lib/void-consultation' });
+  server.requestTimeout = 20000;
+  server.listen(Number(process.env.PORT || 3108), '127.0.0.1', () => console.log('Consultation service listening on loopback'));
+}

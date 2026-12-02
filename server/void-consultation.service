@@ -1,0 +1,22 @@
+[Unit]
+Description=Void Acoustics consultation SMS endpoint
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+StateDirectory=void-consultation
+StateDirectoryMode=0700
+EnvironmentFile=/etc/void-consultation.env
+ExecStart=/usr/bin/node /opt/void-consultation/consultation.mjs
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
