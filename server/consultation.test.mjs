@@ -39,7 +39,9 @@ test('HTTP origin, validation, idempotency, cooldown and restart recovery', asyn
     assert.equal(first.status, 200); assert.deepEqual(await first.json(), { ok: true });
     assert.equal((await request(valid)).status, 200);
     assert.equal((await request({ ...valid, name: 'نام دیگر' })).status, 409);
-    assert.equal((await request({ ...valid, requestId: randomUUID() })).status, 429);
+    assert.equal((await request({ ...valid, requestId: randomUUID() })).status, 200);
+    const cooldown = await request({ ...valid, name: 'درخواست متفاوت', requestId: randomUUID() });
+    assert.equal(cooldown.status, 429); assert.equal((await cooldown.json()).code, 'phone_cooldown');
     assert.equal(calls, 1);
     await stop(); url = await start();
     assert.equal((await request(valid)).status, 200); assert.equal(calls, 1);

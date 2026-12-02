@@ -25,6 +25,23 @@
       options: ['Residential', 'Office', 'Commercial & retail', 'Leisure & culture', 'Hotels & restaurants', 'Equipment purchase', 'Other']
     };
     const values = ['residential', 'office', 'commercial', 'leisure', 'hospitality', 'purchase', 'other'];
+    const errorCopy = fa ? {
+      invalid_form: 'لطفاً نام و شماره موبایل را بررسی کنید.',
+      delivery_unconfirmed: 'اطلاعات درخواست شما روی سرور ذخیره شده، اما ارسال پیامک هنوز تأیید نشده است. برای پیگیری فوری با ۰۹۹۰۱۰۴۶۵۹۶ تماس بگیرید.',
+      phone_cooldown: 'برای این شماره در ۱۰ دقیقهٔ گذشته درخواستی ثبت شده است. لطفاً کمی بعد دوباره تلاش کنید.',
+      rate_limited: 'تعداد تلاش‌ها زیاد شده است. لطفاً یک ساعت بعد دوباره تلاش کنید یا تماس بگیرید.',
+      daily_limit: 'ظرفیت ثبت آنلاین امروز تکمیل شده است. لطفاً با ۰۹۹۰۱۰۴۶۵۹۶ تماس بگیرید.',
+      temporarily_busy: 'در حال پردازش درخواست دیگری هستیم. لطفاً چند لحظه بعد دوباره ثبت کنید.',
+      network: 'ارتباط با سرور برقرار نشد. اطلاعات واردشده حفظ شده است؛ اتصال اینترنت را بررسی و دوباره تلاش کنید.'
+    } : {
+      invalid_form: 'Please check your name and mobile number.',
+      delivery_unconfirmed: 'Your details were saved, but the SMS has not been confirmed. For urgent help, call +989901046596.',
+      phone_cooldown: 'A request for this number was registered in the last 10 minutes. Please try again later.',
+      rate_limited: 'Too many attempts. Please try again in an hour or call us.',
+      daily_limit: 'Online requests have reached today’s limit. Please call +989901046596.',
+      temporarily_busy: 'Another request is being processed. Please try again in a few moments.',
+      network: 'Could not connect to the server. Your entries are still here; check your connection and try again.'
+    };
     const trigger = document.createElement('button');
     trigger.type = 'button';
     trigger.className = 'void-consult-trigger';
@@ -101,13 +118,14 @@
           body: JSON.stringify({ name, mobile, project: fields.get('project') || '', website: fields.get('website'), requestId }),
           signal: AbortSignal.timeout(25000)
         });
-        const result = await response.json();
-        if (!response.ok || result.ok !== true) throw new Error('not_sent');
+        let result;
+        try { result = await response.json(); } catch { throw new Error('network'); }
+        if (!response.ok || result.ok !== true) throw new Error(result.code || 'not_sent');
         form.hidden = true;
         success.hidden = false;
         success.querySelector('button').focus();
-      } catch {
-        status.textContent = copy.error;
+      } catch (error) {
+        status.textContent = errorCopy[error.message] || (error instanceof TypeError || error.name === 'TimeoutError' ? errorCopy.network : copy.error);
       } finally {
         pending = false;
         submit.disabled = false;

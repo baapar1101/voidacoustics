@@ -86,19 +86,16 @@ export async function createApp({ config, stateDir, fetchImpl = providerFetch, n
     res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
     res.end(JSON.stringify(body));
   };
+  const fail = (res, status, code) => reply(res, status, { ok: false, code });
   return http.createServer(async (req, res) => {
     if (req.url === '/health' && req.method === 'GET') return reply(res, 200, { ok: true });
     if (req.url !== '/api/consultation') return reply(res, 404, { ok: false });
     if (req.method !== 'POST') return reply(res, 405, { ok: false });
-    if (!['https://voidacoustics.ir', 'https://www.voidacoustics.ir'].includes(req.headers.origin)) return reply(res, 403, { ok: false });
+    if (!['https://voidacoustics.ir', 'https://www.voidacoustics.ir'].includes(req.headers.origin)) return fail(res, 403, 'origin_rejected');
     if (!(req.headers['content-type'] || '').startsWith('application/json')) return reply(res, 415, { ok: false });
     const ip = req.headers['x-real-ip'] || req.socket.remoteAddress;
     const timestamp = now();
     for (const [key, value] of ipAttempts) if (value.until < timestamp) ipAttempts.delete(key);
-    const attempts = ipAttempts.get(ip) || { count: 0, until: timestamp + 3600000 };
-    attempts.count++;
-    ipAttempts.set(ip, attempts);
-    if (attempts.count > 12) return reply(res, 429, { ok: false });
     let input = '';
     try {
       for await (const chunk of req) {
@@ -108,15 +105,25 @@ export async function createApp({ config, stateDir, fetchImpl = providerFetch, n
       let body;
       try { body = JSON.parse(input); } catch { return reply(res, 400, { ok: false }); }
       const lead = validateLead(body);
-      if (!lead) return reply(res, 400, { ok: false });
+      if (!lead) return fail(res, 400, 'invalid_form');
       const previous = records.get(lead.requestId);
       if (previous) {
         const matches = previous.mobile === lead.mobile && previous.name === lead.name && previous.project === lead.project;
-        return reply(res, matches && previous.status === 'sent' ? 200 : 409, { ok: matches && previous.status === 'sent' });
+        if (matches && previous.status === 'sent') return reply(res, 200, { ok: true });
+        return fail(res, 409, matches ? 'delivery_unconfirmed' : 'request_conflict');
       }
       for (const [key, record] of records) if (record.at < timestamp - 86400000) records.delete(key);
-      if (records.size >= 40 || [...records.values()].some(record => record.mobile === lead.mobile && record.at > timestamp - 600000)) return reply(res, 429, { ok: false });
-      if (busy) return reply(res, 503, { ok: false });
+      const recent = [...records.values()].find(record => record.mobile === lead.mobile && record.at > timestamp - 600000);
+      if (recent) {
+        if (recent.name === lead.name && recent.project === lead.project && recent.status === 'sent') return reply(res, 200, { ok: true });
+        return fail(res, 429, 'phone_cooldown');
+      }
+      const attempts = ipAttempts.get(ip) || { count: 0, until: timestamp + 3600000 };
+      if (attempts.count >= 12) return fail(res, 429, 'rate_limited');
+      if (records.size >= 40) return fail(res, 429, 'daily_limit');
+      if (busy) return fail(res, 503, 'temporarily_busy');
+      attempts.count++;
+      ipAttempts.set(ip, attempts);
       busy = true;
       try {
         // Persist before calling the provider: a timeout must not cause duplicate SMS on retry.
@@ -127,7 +134,7 @@ export async function createApp({ config, stateDir, fetchImpl = providerFetch, n
       } catch {
         // Preserve the request for owner recovery; do not claim an SMS was sent.
         await save({ ...lead, at: timestamp, status: 'unconfirmed' });
-        reply(res, 502, { ok: false });
+        fail(res, 502, 'delivery_unconfirmed');
         console.error('Consultation SMS was not confirmed; request retained:', lead.requestId);
       } finally { busy = false; }
     } catch {
