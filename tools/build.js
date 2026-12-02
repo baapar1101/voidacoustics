@@ -16,6 +16,7 @@
 const fs = require('fs');
 const fsp = fs.promises;
 const path = require('path');
+const seo = require('./seo.js');
 
 const SRC = path.join(__dirname, '..', 'mirror');
 const OUT = path.join(__dirname, '..', 'dist');
@@ -40,6 +41,7 @@ const ENAMAD_REDIRECT_PAGE = `<!doctype html>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="referrer" content="origin">
+  <meta name="robots" content="noindex,follow">
   <meta http-equiv="refresh" content="0;url=${ENAMAD_VERIFY_URL.replace('&', '&amp;')}">
   <title>انتقال به صفحه رسمی اینماد | وید اکوستیکس</title>
   <style>
@@ -105,7 +107,7 @@ function rewrite(html) {
     .replace(/(\/void-mobile\.css)(?:\?v=[^\s"'`)]*)?/gi, '$1?v=20261121-1')
     .replace(/(\/void-mobile\.js)(?:\?v=[^\s"'`)]*)?/gi, '$1?v=20261121-1');
   if (/<html\b/i.test(out) && !out.includes('/void-consultation.js')) {
-    out = out.replace(/<\/head>/i, '<link rel="stylesheet" href="/void-consultation.css?v=20261202-3">\n<script defer src="/void-consultation.js?v=20261202-3"></script>\n</head>');
+    out = out.replace(/<\/head>/i, '<link rel="stylesheet" href="/void-consultation.css?v=20261202-4">\n<script defer src="/void-consultation.js?v=20261202-4"></script>\n</head>');
   }
   return out;
 }
@@ -197,6 +199,11 @@ async function main() {
   await fsp.mkdir(OUT, { recursive: true });
 
   const files = await walk(SRC);
+  const seoIndex = new Map();
+  for (const rel of files.filter(file => file.endsWith('.html'))) {
+    const route = seo.routeFor(rel);
+    seoIndex.set(route, seo.pageInfo(await fsp.readFile(path.join(SRC, rel), 'utf8'), route));
+  }
   let processed = 0;
   let rewritten = 0;
 
@@ -207,7 +214,8 @@ async function main() {
 
     if (shouldProcess(rel)) {
       const txt = await fsp.readFile(from, 'utf8');
-      const out = rewrite(txt);
+      let out = rewrite(txt);
+      if (rel.endsWith('.html')) out = seo.enhanceSeo(out, seoIndex.get(seo.routeFor(rel)), seoIndex);
       if (out !== txt) rewritten++;
       await fsp.writeFile(to, out, 'utf8');
     } else {
@@ -219,6 +227,8 @@ async function main() {
   const enamadPage = path.join(OUT, 'enamad', 'index.html');
   await fsp.mkdir(path.dirname(enamadPage), { recursive: true });
   await fsp.writeFile(enamadPage, ENAMAD_REDIRECT_PAGE, 'utf8');
+  await fsp.writeFile(path.join(OUT, 'sitemap.xml'), seo.sitemap(seoIndex), 'utf8');
+  await fsp.writeFile(path.join(OUT, 'robots.txt'), seo.robots, 'utf8');
   if (!files.includes('enamad/index.html')) {
     files.push('enamad/index.html');
     processed++;

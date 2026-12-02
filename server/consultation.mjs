@@ -1,5 +1,5 @@
 import http from 'node:http';
-import { mkdir, readFile, appendFile } from 'node:fs/promises';
+import { mkdir, readFile, open } from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Resolver } from 'node:dns/promises';
@@ -66,7 +66,7 @@ export async function sendSms(lead, config, fetchImpl = providerFetch) {
   return code;
 }
 
-export async function createApp({ config, stateDir, fetchImpl = providerFetch, now = Date.now }) {
+export async function createApp({ config, stateDir, fetchImpl = providerFetch, now = Date.now, retryDelays = [15000, 60000, 180000] }) {
   if (![config.username, config.password, config.from, config.to].every(Boolean)) throw new Error('SMS configuration is incomplete');
   await mkdir(stateDir, { recursive: true, mode: 0o700 });
   const journal = path.join(stateDir, 'requests.jsonl');
@@ -79,15 +79,51 @@ export async function createApp({ config, stateDir, fetchImpl = providerFetch, n
   const ipAttempts = new Map();
   let busy = false;
   const save = async record => {
-    await appendFile(journal, JSON.stringify(record) + '\n', { mode: 0o600 });
+    const file = await open(journal, 'a', 0o600);
+    try { await file.writeFile(JSON.stringify(record) + '\n'); await file.sync(); } finally { await file.close(); }
     records.set(record.requestId, record);
+  };
+  let timer;
+  let stopped = false;
+  let worker;
+  // A stable request code accompanies every attempt. Browser retries are
+  // idempotent. Provider timeouts are retried at-least-once because its API
+  // offers no delivery lookup/idempotency key; an ambiguous timeout can result
+  // in a duplicate SMS carrying the same request code.
+  for (const [key, record] of records) {
+    if (record.status === 'pending') records.set(key, { ...record, status: 'queued', nextAt: now() });
+  }
+  const schedule = () => {
+    if (stopped || worker) return;
+    clearTimeout(timer);
+    const queued = [...records.values()].filter(record => record.status === 'queued');
+    if (!queued.length) return;
+    const delay = Math.max(0, Math.min(...queued.map(record => record.nextAt || 0)) - now());
+    timer = setTimeout(() => {
+      worker = processQueue().catch(() => console.error('Consultation queue storage error')).finally(() => { worker = null; schedule(); });
+    }, Math.min(delay, 2147483647));
+    timer.unref();
+  };
+  const processQueue = async () => {
+    const current = [...records.values()].find(record => record.status === 'queued' && (record.nextAt || 0) <= now());
+    if (!current || stopped) return;
+    const attempt = { ...current, status: 'pending', attempts: (current.attempts || 0) + 1 };
+    await save(attempt);
+    try {
+      const providerCode = await sendSms(attempt, config, fetchImpl);
+      await save({ ...attempt, status: 'sent', providerCode });
+    } catch {
+      const retry = attempt.attempts <= retryDelays.length;
+      await save({ ...attempt, status: retry ? 'queued' : 'failed', nextAt: retry ? now() + retryDelays[attempt.attempts - 1] : null });
+      console.error('Consultation SMS attempt was not confirmed:', attempt.requestId, 'attempt:', attempt.attempts);
+    }
   };
   const reply = (res, status, body) => {
     res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
     res.end(JSON.stringify(body));
   };
   const fail = (res, status, code) => reply(res, status, { ok: false, code });
-  return http.createServer(async (req, res) => {
+  const server = http.createServer(async (req, res) => {
     if (req.url === '/health' && req.method === 'GET') return reply(res, 200, { ok: true });
     if (req.url !== '/api/consultation') return reply(res, 404, { ok: false });
     if (req.method !== 'POST') return reply(res, 405, { ok: false });
@@ -109,13 +145,13 @@ export async function createApp({ config, stateDir, fetchImpl = providerFetch, n
       const previous = records.get(lead.requestId);
       if (previous) {
         const matches = previous.mobile === lead.mobile && previous.name === lead.name && previous.project === lead.project;
-        if (matches && previous.status === 'sent') return reply(res, 200, { ok: true });
-        return fail(res, 409, matches ? 'delivery_unconfirmed' : 'request_conflict');
+        if (matches) return reply(res, 202, { ok: true, registered: true });
+        return fail(res, 409, 'request_conflict');
       }
       for (const [key, record] of records) if (record.at < timestamp - 86400000) records.delete(key);
       const recent = [...records.values()].find(record => record.mobile === lead.mobile && record.at > timestamp - 600000);
       if (recent) {
-        if (recent.name === lead.name && recent.project === lead.project && recent.status === 'sent') return reply(res, 200, { ok: true });
+        if (recent.name === lead.name && recent.project === lead.project) return reply(res, 202, { ok: true, registered: true });
         return fail(res, 429, 'phone_cooldown');
       }
       const attempts = ipAttempts.get(ip) || { count: 0, until: timestamp + 3600000 };
@@ -126,21 +162,22 @@ export async function createApp({ config, stateDir, fetchImpl = providerFetch, n
       ipAttempts.set(ip, attempts);
       busy = true;
       try {
-        // Persist before calling the provider: a timeout must not cause duplicate SMS on retry.
-        await save({ ...lead, at: timestamp, status: 'pending' });
-        const providerCode = await sendSms(lead, config, fetchImpl);
-        await save({ ...lead, at: timestamp, status: 'sent', providerCode });
-        reply(res, 200, { ok: true });
+        await save({ ...lead, at: timestamp, status: 'queued', attempts: 0, nextAt: timestamp });
+        // Respond immediately after durable storage, before any SMS connection.
+        reply(res, 202, { ok: true, registered: true });
+        schedule();
       } catch {
-        // Preserve the request for owner recovery; do not claim an SMS was sent.
-        await save({ ...lead, at: timestamp, status: 'unconfirmed' });
-        fail(res, 502, 'delivery_unconfirmed');
-        console.error('Consultation SMS was not confirmed; request retained:', lead.requestId);
+        fail(res, 503, 'temporarily_busy');
+        console.error('Consultation request could not be stored');
       } finally { busy = false; }
     } catch {
       if (!res.headersSent) reply(res, 500, { ok: false });
     }
   });
+  server.on('close', () => { stopped = true; clearTimeout(timer); });
+  server.waitForWorker = async () => { if (worker) await worker; };
+  schedule();
+  return server;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

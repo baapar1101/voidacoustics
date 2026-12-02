@@ -9,7 +9,7 @@
       name: 'نام و نام خانوادگی', mobile: 'شماره موبایل', project: 'فضای پروژه شما چیست؟', optional: 'اختیاری',
       submit: 'درخواست تماس و مشاوره', sending: 'در حال ثبت درخواست…', close: 'بستن فرم مشاوره',
       privacy: 'با ثبت درخواست، با تماس تیم وید برای مشاوره موافقت می‌کنید. اطلاعات شما فقط برای پیگیری همین درخواست استفاده می‌شود.',
-      success: 'درخواست شما با موفقیت ارسال شد.', followup: 'تیم وید برای بررسی پروژه یا راهنمایی خرید با شما تماس می‌گیرد.',
+      success: 'درخواست شما با موفقیت ثبت شد.', followup: 'تیم وید برای بررسی پروژه یا راهنمایی خرید با شما تماس می‌گیرد.',
       error: 'ارسال درخواست انجام نشد. دوباره تلاش کنید یا با ۰۹۹۰۱۰۴۶۵۹۶ تماس بگیرید.',
       invalid: 'نام خود و یک شماره موبایل معتبر ایران وارد کنید.', done: 'متوجه شدم',
       options: ['مسکونی', 'اداری', 'تجاری و فروشگاهی', 'تفریحی و فرهنگی', 'هتل و رستوران', 'خرید تجهیزات', 'سایر']
@@ -19,7 +19,7 @@
       name: 'Full name', mobile: 'Iranian mobile number', project: 'What is your project?', optional: 'Optional',
       submit: 'Request a consultation', sending: 'Sending your request…', close: 'Close consultation form',
       privacy: 'By submitting, you agree to a consultation call from Void. Your details are used only to follow up on this request.',
-      success: 'Your request has been sent.', followup: 'Our team will call you to discuss your project or equipment needs.',
+      success: 'Your request has been registered.', followup: 'Our team will call you to discuss your project or equipment needs.',
       error: 'We could not send your request. Please try again or call +989901046596.',
       invalid: 'Please enter your name and a valid Iranian mobile number.', done: 'Done',
       options: ['Residential', 'Office', 'Commercial & retail', 'Leisure & culture', 'Hotels & restaurants', 'Equipment purchase', 'Other']
