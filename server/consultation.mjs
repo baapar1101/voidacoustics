@@ -2,6 +2,41 @@ import http from 'node:http';
 import { mkdir, readFile, appendFile } from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { Resolver } from 'node:dns/promises';
+import { request as httpsRequest } from 'node:https';
+
+// Isolate SMS delivery from the host's unreliable local DNS stub. TLS still
+// verifies the provider hostname; no IP address or certificate is hard-coded.
+const smsResolver = new Resolver({ timeout: 2000, tries: 1 });
+smsResolver.setServers(['1.1.1.1', '8.8.8.8']);
+let smsDnsCache;
+const smsLookup = (hostname, options, callback) => {
+  if (hostname !== 'www.rastinsms.com') return callback(new Error('Unexpected SMS hostname'));
+  const resolve = smsDnsCache?.until > Date.now()
+    ? Promise.resolve(smsDnsCache.addresses)
+    : smsResolver.resolve4(hostname, { ttl: true }).then(records => {
+      const addresses = records.map(record => ({ address: record.address, family: 4 }));
+      smsDnsCache = { addresses, until: Date.now() + Math.min(300, ...records.map(record => record.ttl)) * 1000 };
+      return addresses;
+    });
+  resolve.then(addresses => options.all ? callback(null, addresses) : callback(null, addresses[0].address, 4), () => callback(new Error('SMS DNS unavailable')));
+};
+function providerFetch(url, { signal }) {
+  return new Promise((resolve, reject) => {
+    const req = httpsRequest(url, { lookup: smsLookup, signal }, response => {
+      let body = '';
+      response.setEncoding('utf8');
+      response.on('data', chunk => {
+        body += chunk;
+        if (body.length > 8192) req.destroy(new Error('SMS response too large'));
+      });
+      response.on('end', () => resolve({ ok: response.statusCode >= 200 && response.statusCode < 300, text: async () => body }));
+      response.on('error', () => reject(new Error('SMS connection interrupted')));
+    });
+    req.on('error', () => reject(new Error('SMS connection unavailable')));
+    req.end();
+  });
+}
 
 const projects = { residential: 'مسکونی', office: 'اداری', commercial: 'تجاری و فروشگاهی', leisure: 'تفریحی و فرهنگی', hospitality: 'هتل و رستوران', purchase: 'خرید تجهیزات', other: 'سایر', '': 'مشخص نشده' };
 export function normalizeMobile(value) {
@@ -19,7 +54,7 @@ export function validateLead(body) {
 }
 
 // The provider's GET interface is called only from this server. Never log its URL.
-export async function sendSms(lead, config, fetchImpl = fetch) {
+export async function sendSms(lead, config, fetchImpl = providerFetch) {
   const url = new URL('https://www.rastinsms.com/APISend.aspx');
   url.search = new URLSearchParams({ Username: config.username, Password: config.password, From: config.from, To: config.to,
     Text: `درخواست مشاوره وید\nنام: ${lead.name}\nموبایل: ${lead.mobile}\nموضوع: ${projects[lead.project]}\nکد: ${lead.requestId.slice(0, 8)}` }).toString();
@@ -31,7 +66,7 @@ export async function sendSms(lead, config, fetchImpl = fetch) {
   return code;
 }
 
-export async function createApp({ config, stateDir, fetchImpl = fetch, now = Date.now }) {
+export async function createApp({ config, stateDir, fetchImpl = providerFetch, now = Date.now }) {
   if (![config.username, config.password, config.from, config.to].every(Boolean)) throw new Error('SMS configuration is incomplete');
   await mkdir(stateDir, { recursive: true, mode: 0o700 });
   const journal = path.join(stateDir, 'requests.jsonl');
