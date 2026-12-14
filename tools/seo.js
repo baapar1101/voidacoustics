@@ -1,5 +1,6 @@
 'use strict';
 const SITE = 'https://voidacoustics.ir';
+const googleVerification = require('./google-site-verification.json').token;
 const escape = value => String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 const text = value => String(value || '').replace(/<[^>]*>/g, ' ').replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#0?39;/g, "'").replace(/&(?:nbsp|zwnj);/g, ' ').replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Number(n))).replace(/\s+/g, ' ').trim();
 const attr = (tag, key) => tag.match(new RegExp(`\\b${key}=["']([^"']*)["']`, 'i'))?.[1] || '';
@@ -88,6 +89,7 @@ function enhanceSeo(html, info, index) {
     `<meta name="twitter:description" content="${escape(description)}">`,
     ...(image ? [`<meta property="og:image" content="${escape(image)}">`, `<meta name="twitter:image" content="${escape(image)}">`] : [])
   ];
+  if (route === '/') tags.push(`<meta name="google-site-verification" content="${escape(googleVerification)}">`);
   if (index.has(faRoute) && index.has(enRoute)) {
     for (const [language, destination] of [['fa', faRoute], ['en', enRoute], ['x-default', faRoute]]) tags.push(`<link rel="alternate" hreflang="${language}" href="${SITE}${destination}">`);
   }

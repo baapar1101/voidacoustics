@@ -14,6 +14,7 @@ for (const file of files) {
   const route = routeFor(path.relative(root, file));
   const html = fs.readFileSync(file, 'utf8');
   const url = 'https://voidacoustics.ir' + canonicalRoute(route);
+  if (route === '/' && !html.includes(`<meta name="google-site-verification" content="${require('./google-site-verification.json').token}">`)) errors.push('Missing Google verification tag');
   const canonical = [...html.matchAll(/<link rel="canonical" href="([^"]+)"/g)];
   if (canonical.length !== 1 || canonical[0][1] !== url) errors.push(`Canonical mismatch: ${route}`);
   const title = html.match(/<title>([\s\S]*?)<\/title>/)?.[1];
